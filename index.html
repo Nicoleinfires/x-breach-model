@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How the X API breach happened</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clinical, exact walkthrough of one attack
+   IDEA: a network trace replayed request by request
+   PICTURE: system map with the live request, ending in the assembled profile
+   COLOUR and TYPE: steel panel, black ink, alarm red; Inter Tight + Inter
+   LAYOUT: map left, trace readout right; final profile card full width */
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#ffffff,#1f2327);--ink:light-dark(#0d0f11,#f2f4f5);--mute:light-dark(#4b5560,#9aa5af);--line:light-dark(#aab4bd,#3a4148);--red:#e8251a;--blue:light-dark(#1f5fa8,#7fb2ee);--soft:light-dark(#eef1f3,#262b30)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;line-height:1.05;text-wrap:balance;margin:0}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px);max-width:1240px;margin:0 auto}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1.5px solid var(--ink);background:var(--panel);color:var(--ink);cursor:pointer}
+button:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+button.pri{background:var(--ink);color:var(--panel)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+.top h1{font-size:clamp(28px,4vw,44px)}
+.top p{margin:6px 0 14px;color:var(--mute);max-width:62ch}
+.grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.map{background:var(--panel);border-radius:14px;padding:10px}
+.map svg{width:100%;height:auto;display:block}
+.read{background:var(--panel);border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:12px}
+.date{font:700 14px "Inter Tight",sans-serif;color:var(--red)}
+.read h2{font-size:clamp(22px,2.4vw,30px)}
+.read p{margin:0}
+pre{margin:0;background:var(--soft);border-radius:10px;padding:12px;font:13px/1.55 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;min-height:120px}
+pre .r{color:var(--red);font-weight:700}pre .b{color:var(--blue);font-weight:700}
+.course{font-size:13px;color:var(--mute);border-top:1px solid var(--line);padding-top:10px}
+.nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.dots{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.dots button{width:30px;min-height:30px;height:30px;padding:0;border-radius:50%;font-size:13px}
+.dots button[aria-current=step]{background:var(--red);border-color:var(--red);color:#fff}
+</style>
+<section class="band">
+ <div class="top"><h1>Inside the X API breach, one request at a time</h1>
+ <p>Follow a single email address through X's APIs, from the attacker's list to a complete profile. The person and addresses are made up; the mechanism matches what X disclosed in August 2022.</p></div>
+ <div class="grid">
+  <div class="map"><svg id="net" viewBox="0 0 640 400" role="img" aria-label="Network map: attacker script, login lookup API, account database, public user API and the assembled profile"></svg></div>
+  <div class="read" aria-live="polite">
+   <div class="date" id="stp"></div>
+   <h2 id="ttl"></h2>
+   <p id="body"></p>
+   <pre id="trace"></pre>
+   <div class="course" id="course"></div>
+   <div class="nav">
+    <button id="prev">Back</button><button id="next" class="pri">Next</button><button id="play">Play</button>
+    <div class="dots" id="dots"></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<style>
+.prof{background:var(--panel);border-radius:14px;padding:20px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:24px;align-items:start;transition:opacity .4s}
+@media(max-width:760px){.prof{grid-template-columns:minmax(0,1fr)}}
+.prof.off{opacity:.35}
+.prof h2{font-size:clamp(22px,2.4vw,30px);margin-bottom:8px}
+.prof p{margin:0 0 10px;color:var(--mute)}
+.card{border:2px solid var(--red);border-radius:12px;overflow:hidden}
+.card .hd{display:flex;gap:12px;align-items:center;padding:14px 16px;background:var(--soft)}
+.av{width:48px;height:48px;border-radius:50%;background:var(--ink);color:var(--panel);display:grid;place-items:center;font:700 18px "Inter Tight",sans-serif;flex:none}
+.hd b{font:700 18px "Inter Tight",sans-serif;display:block}
+.fld{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:10px 16px;border-top:1px solid var(--line);align-items:center}
+.fld span{font-size:13px;color:var(--mute);display:block}
+.fld strong{font-weight:600;overflow-wrap:anywhere}
+.tag{font-size:12px;font-weight:600;padding:3px 8px;border-radius:6px;white-space:nowrap}
+.t1{background:var(--soft);color:var(--mute)}.t2{background:rgba(232,37,26,.14);color:var(--red)}.t3{background:light-dark(#e3edf8,#22344a);color:var(--blue)}
+.key{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+</style>
+<section class="band" style="padding-top:0">
+ <div class="prof off" id="prof">
+  <div>
+   <h2>The end product: one connected profile</h2>
+   <p>Each field came from a different place. On its own, each piece is low-risk. Joined through the leaked account ID, they tie a real email address to a pseudonymous account.</p>
+   <div class="key"><span class="tag t1">Attacker's list</span><span class="tag t2">Leaked by login lookup API</span><span class="tag t3">Public user API</span></div>
+   <p style="margin-top:12px">Repeated about 5.4 million times, this became the stolen dataset.</p>
+  </div>
+  <div class="card">
+   <div class="hd"><div class="av">ML</div><div><b>Maria L.</b><span style="color:var(--mute);font-size:14px">@quietwriter · anonymous journalist account</span></div></div>
+   <div class="fld"><div><span>Email address (set to private)</span><strong>maria.lopez@example.com</strong></div><span class="tag t1">Attacker's list</span></div>
+   <div class="fld"><div><span>Account ID</span><strong>1400000011</strong></div><span class="tag t2">Login lookup API</span></div>
+   <div class="fld"><div><span>Handle and display name</span><strong>@quietwriter · Maria L.</strong></div><span class="tag t3">Public user API</span></div>
+   <div class="fld"><div><span>Followers · verified</span><strong>212 · no</strong></div><span class="tag t3">Public user API</span></div>
+  </div>
+ </div>
+ <p style="font-size:13px;color:var(--mute)">Sources: <a style="color:inherit" href="https://www.malwarebytes.com/blog/news/2022/08/twitter-confirmed-july-2022-data-breach-affecting-5-4m-users">Malwarebytes</a> · <a style="color:inherit" href="https://www.bleepingcomputer.com/news/security/twitter-confirms-recent-user-data-leak-is-from-july-breach/">BleepingComputer</a> · MIS 443 Lectures 21–23.</p>
+</section>
+
+<script>
+{
+const N={att:[100,100,'Attacker script'],login:[350,100,'Login lookup API'],db:[560,100,'Account database'],pub:[350,250,'Public user API'],prof:[100,330,'Connected profile']};
+const E={a1:['att','login',-7],a2:['login','att',7],b1:['login','db',-7],b2:['db','login',7],c1:['att','pub',-7],c2:['pub','att',7],d:['att','prof',0]};
+const S=[
+ {t:'The attacker loads a list of contacts',b:'The script starts with millions of email addresses and phone numbers gathered elsewhere. It does not know which ones belong to X accounts.',hot:['att'],ed:[],tr:'contacts.txt\n  maria.lopez@example.com\n  +1 520-555-0143\n  sam.k@example.com\n  ...millions more',k:'Lists of contact data are traded as an input to attacks (L21 s6).'},
+ {t:'It sends one to the login lookup',b:'The script submits the email to the login flow, the same way a real person starts signing in. The request travels over valid, encrypted HTTPS.',hot:['att','login'],ed:['a1'],tr:'POST /login/lookup   (HTTPS, TLS)\n{ "identifier": "maria.lopez@example.com" }',k:'Application-layer (L7) request; TLS encrypts it but does not judge the caller (L22 s20, s24).'},
+ {t:'The API checks the account database',b:'The lookup service asks the account database whether any account uses this email. One does. Maria had set her email to private.',hot:['login','db'],ed:['b1','b2'],tr:'SELECT account_id, email_discoverable\n  FROM accounts WHERE email = "maria.lopez@..."\n\n-> 1400000011 | discoverable = <span class="r">false</span>',k:'The privacy setting is the authorization rule that should have applied.'},
+ {t:'The flaw: it returns the account ID anyway',b:'Because of the June 2021 code update, the endpoint ignores the privacy setting and sends the exact account ID back. Nothing limits how many times the script can ask.',hot:['login'],ed:['a2'],flaw:1,tr:'200 OK\n{ "account_id": "<span class="r">1400000011</span>" }\n\n<span class="r">privacy setting ignored · no rate limit</span>',k:'Security hole exploited before X knew of it: a zero-day (L23 s21). Confidentiality breach (L21 s4).'},
+ {t:'It asks the public API for that ID',b:'Now holding the ID, the script calls X\'s public user API, which any app can use to look up an account.',hot:['att','pub'],ed:['c1'],tr:'GET /users/1400000011   (public API)',k:'A legitimate, public interface used as the second half of the attack.'},
+ {t:'The public API returns the profile',b:'The public API sends back the handle, display name, follower count and verified status. This data is public, but it was never meant to be joined to a private email.',hot:['pub'],ed:['c2'],tr:'200 OK\n{ "handle": "<span class="b">@quietwriter</span>",\n  "name": "<span class="b">Maria L.</span>",\n  "followers": <span class="b">212</span>,\n  "verified": <span class="b">false</span> }',k:'Each request looks like a normal user, so a traditional firewall lets it pass (L23 s4).'},
+ {t:'The script joins the pieces into one profile',b:'The private email, the leaked ID and the public profile are saved as one record. The script moves to the next contact and repeats, millions of times, with no alert.',hot:['prof'],ed:['d','a1','a2','c1','c2'],tr:'record = {\n  email:     "maria.lopez@example.com",\n  id:        "<span class="r">1400000011</span>",\n  handle:    "<span class="b">@quietwriter</span>",\n  followers: <span class="b">212</span> }\n\nsaved · next contact...',k:'No anomaly-based detection flagged the volume (L23 s19). Result: about 5.4M profiles.'}
+];
+const svg=document.getElementById('net'),$=id=>document.getElementById(id);
+let i=0,packets=[],playT=0;
+const off=(a,b,o)=>{const dx=b[0]-a[0],dy=b[1]-a[1],L=Math.hypot(dx,dy)||1;return[-dy/L*o,dx/L*o]};
+function seg(k){const [f,t,o]=E[k],a=N[f],b=N[t],[ox,oy]=off(a,b,o);return[a[0]+ox,a[1]+oy,b[0]+ox,b[1]+oy]}
+function draw(){
+ const s=S[i];let h='';
+ for(const k in E){const [x1,y1,x2,y2]=seg(k),on=s.ed.includes(k);h+=`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${on?'var(--red)':'var(--line)'}" stroke-width="${on?2.5:1.2}" stroke-dasharray="${on?'':'4 5'}"/>`}
+ h+='<g id="pk"></g>';
+ for(const k in N){const [x,y,l]=N[k],hot=s.hot.includes(k),w=k==='prof'?170:160;
+  h+=`<rect x="${x-w/2}" y="${y-30}" width="${w}" height="60" rx="10" fill="var(--panel)"/><rect x="${x-w/2}" y="${y-30}" width="${w}" height="60" rx="10" fill="${hot?'rgba(232,37,26,.12)':'var(--soft)'}" stroke="${hot?'var(--red)':'var(--line)'}" stroke-width="${hot?2.5:1.4}"/>`;
+  const p=l.split(' '),m=Math.ceil(p.length/2),a=p.slice(0,m).join(' '),b=p.slice(m).join(' ');
+  h+=`<text x="${x}" y="${y-3}" text-anchor="middle" font-size="16" font-weight="600" fill="var(--ink)">${a}</text><text x="${x}" y="${y+17}" text-anchor="middle" font-size="16" font-weight="600" fill="var(--ink)">${b}</text>`}
+ h+=`<text x="350" y="160" text-anchor="middle" font-size="13" font-weight="700" fill="var(--red)">${i>=3?'FLAW: ignores privacy, no rate limit':''}</text>`;
+ h+=`<text x="465" y="370" text-anchor="middle" font-size="13" fill="var(--mute)">All traffic: encrypted HTTPS over the internet</text>`;
+ svg.innerHTML=h;
+ packets=[];s.ed.forEach((k,j)=>{for(let n=0;n<2;n++)packets.push({k,p:n/2+j*.13})});
+}
+function tick(){const g=svg.querySelector('#pk');if(g){let h='';for(const p of packets){p.p=(p.p+.007)%1;const [x1,y1,x2,y2]=seg(p.k);h+=`<circle cx="${x1+(x2-x1)*p.p}" cy="${y1+(y2-y1)*p.p}" r="5.5" fill="var(--red)"/>`}g.innerHTML=h}requestAnimationFrame(tick)}
+function go(n){i=(n+S.length)%S.length;const s=S[i];$('stp').textContent='Step '+(i+1)+' of '+S.length;$('ttl').textContent=s.t;$('body').textContent=s.b;$('trace').innerHTML=s.tr;$('course').textContent='Course link: '+s.k;
+ $('next').textContent=i===S.length-1?'Start over':'Next';
+ document.querySelectorAll('#dots button').forEach((d,j)=>{if(j===i)d.setAttribute('aria-current','step');else d.removeAttribute('aria-current')});
+ $('prof').classList.toggle('off',i<S.length-1);draw()}
+$('dots').innerHTML=S.map((s,j)=>`<button aria-label="Step ${j+1}: ${s.t}">${j+1}</button>`).join('');
+document.querySelectorAll('#dots button').forEach((d,j)=>d.onclick=()=>{stop();go(j)});
+function stop(){clearInterval(playT);playT=0;$('play').textContent='Play'}
+$('prev').onclick=()=>{stop();go(i-1)};$('next').onclick=()=>{stop();go(i+1)};
+$('play').onclick=()=>{if(playT){stop();return}$('play').textContent='Pause';if(i===S.length-1)go(0);playT=setInterval(()=>{if(i>=S.length-1){stop();return}go(i+1)},4500)};
+document.addEventListener('keydown',e=>{if(e.key==='ArrowRight'){stop();go(i+1)}if(e.key==='ArrowLeft'){stop();go(i-1)}});
+go(0);tick();
+}
+</script>
+</body></html>
